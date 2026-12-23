@@ -12,9 +12,8 @@ The result has no public descriptor sets, descriptor pools, descriptor-set layou
 layouts, render passes, or framebuffers. Vulkan objects still exist where the driver requires them,
 but they do not shape the application-facing model.
 
-The current backend targets desktop Vulkan 1.4. MoltenVK is intentionally unsupported, and Win32 is
-the only presentation backend. Headless library builds are supported on the other configured
-desktop platforms.
+The Vulkan 1.4 backend supports headless devices and native presentation on Win32, Wayland and X11.
+Apple platforms use the Metal backend.
 
 ## Vulkan feature surface
 
@@ -25,7 +24,7 @@ conventional feature checked by device creation.
 | Requirement | Contribution to the model |
 |---|---|
 | Vulkan 1.4 and `maintenance5` | Modern pipeline creation, including inline shader code without temporary shader modules. |
-| [`VK_EXT_descriptor_heap`][descriptor-heap] with [`VK_KHR_shader_untyped_pointers`][untyped-pointers], or `VK_EXT_descriptor_buffer` | Native heaps use layout-free pipelines and `vkCmdPushDataEXT`; descriptor buffers use private layouts and an eight-byte root push constant. |
+| Descriptor storage (one of two paths) | **Default:** [`VK_EXT_descriptor_heap`][descriptor-heap] with [`VK_KHR_shader_untyped_pointers`][untyped-pointers]. **Alternative:** `VK_EXT_descriptor_buffer` with the [legacy fallback enabled](#descriptor-buffer-opt-in-and-startup-errors) in device creation and shader compilation. |
 | [`VK_KHR_device_address_commands`][address-commands] (optional) | Index, indirect, and copy commands consume GPU addresses directly. Otherwise addresses resolve to buffers and offsets. |
 | [`VK_KHR_unified_image_layouts`][unified-layouts] (optional) | Optimizes ordinary `GENERAL` image use; the public model is unchanged without it. |
 | [`VK_EXT_mesh_shader`][mesh-shader] | Required task and mesh shader support for direct and indirect workgroup draws. |
@@ -36,7 +35,7 @@ conventional feature checked by device creation.
 | 64-bit timestamps (optional) | Supported queues capture GPU markers; `read_timestamps(pool)` retrieves them into CPU memory after submission completion. |
 | Shader and layout features | Scalar layout, float16, 16-bit storage access, draw parameters, and independent blending. |
 | Texture features | Compression is reported through `DeviceCaps`; exact format and usage support is queried with `supports_texture_format`. |
-| Win32 WSI | `VK_KHR_surface`, `VK_KHR_win32_surface`, `VK_KHR_get_surface_capabilities2`, and `VK_KHR_swapchain`. |
+| Presentation | `VK_KHR_surface`, `VK_KHR_get_surface_capabilities2`, `VK_KHR_swapchain` and the Win32, Wayland or Xlib surface extension. |
 
 Windowed devices use `VK_KHR_surface_maintenance1` and [`VK_KHR_swapchain_maintenance1`][swapchain-maintenance]
 when available, with the original EXT variants also accepted. Swapchain maintenance supplies a completion
@@ -140,8 +139,9 @@ application indices, and retains native image views and samplers until their fin
 Descriptor writes encode into cached CPU storage before copying to write-only GPU mappings on both paths.
 Arbitrary GPU writes or copies of descriptor bytes are not part of this portable contract.
 
-Texture views can select a compatible format only when `TextureDesc::mutable_format` is enabled;
-they can select a mip/layer range and color, depth, or stencil aspect. The default
+`TextureDesc::srgb_views` allows paired sRGB/UNORM sampled and attachment views; select attachment formats with `RenderViewDesc::format`.
+Vulkan supplies the two-format image view list. General compatible reinterpretations require `TextureDesc::mutable_format`.
+Texture views can also select a mip/layer range and color, depth, or stencil aspect. The default
 `TextureAspect::automatic` preserves format-derived selection. Sampler descriptors are encoded
 directly, so there is no public sampler object. Buffers use GPU pointers instead of resource-heap
 entries.
@@ -186,8 +186,9 @@ See Vulkan's [memory aliasing rules](https://docs.vulkan.org/spec/latest/chapter
 
 Each draw, mesh draw, and dispatch accepts a GPU root pointer. The backend pushes that eight-byte
 address with `vkCmdPushDataEXT` on native heaps or `vkCmdPushConstants` on descriptor buffers;
-it neither allocates storage nor copies the root structure. Only the address occupies push constants, so
-16-bit root members are loaded from GPU memory independently of `DeviceCaps::storage_push_constant16`.
+it neither allocates storage nor copies the root structure. Check `DeviceCaps::storage_root16` before using 16-bit root members.
+Native heaps enable `uniformAndStorageBuffer16BitAccess` when advertised. Descriptor-buffer shaders read roots through
+storage pointers using the baseline `storageBuffer16BitAccess` feature.
 One root is shared by all active graphics stages. Roots may contain typed GPU pointers, texture and
 sampler indices, and scalar, vector and matrix values.
 
@@ -238,11 +239,22 @@ The backend privately handles the two unavoidable cases:
 Resource-free barriers do not imply automatic synchronization. Applications still issue a barrier
 for actual read/write hazards and use timeline points for reuse of mutable CPU/GPU data.
 
+## Descriptor-buffer opt-in and startup errors
+
+`DeviceDesc::allow_descriptor_buffer_fallback` defaults to false. Device selection rejects GPUs without native heaps before creating a logical device,
+returning `DeviceInit::error = Error::unsupported` if no suitable GPU exists. Register `set_error_callback` on the calling thread before
+`create_device` to receive the GPU name and missing extensions/features; copy the message during the callback and show it in the application's error UI.
+
+Set `allow_descriptor_buffer_fallback = true` and [compile fallback shaders](slang.md#build-and-stage-artifacts) to accept descriptor-buffer devices.
+Native heaps remain preferred on each candidate; `DeviceCaps::descriptor_buffer_fallback` identifies an active fallback.
+All other hardware requirements still apply. A fallback device given heap-only shader data returns a null PSO with a diagnostic identifying
+the required compiler option. A heap-only application should leave fallback disabled so it fails at device creation instead.
+
 ## Pipelines, rendering, and mesh work
 
 Graphics, mesh, and compute PSOs accept `ShaderStage` with a `.shader` shader package in byte-sized `code`,
 and an explicit `entry_point` (default `main`). Vulkan ignores `threadgroup_size`; SPIR-V carries that metadata.
-The [public shader build helper](slang.md#build-and-stage-artifacts) packages both binding variants from one source.
+The [public shader build helper](slang.md#build-and-stage-artifacts) packages native SPIR-V and an optional fallback from one source.
 PSO creation selects the device's variant without runtime compilation or translation. Native heaps retain native SPIR-V;
 descriptor-buffer devices use the separately compiled variant. Raw native-heap SPIR-V remains supported on native heaps.
 Vulkan 1.4 maintenance5 lets pipeline
@@ -323,6 +335,11 @@ timeline values complete. Applications normally tick it once per frame. At shutd
 
 The backend does not recycle application allocator entries or descriptor slots; `wait_idle()` remains
 an intentional whole-device drain.
+
+On Linux, pass a pointer to a `gpu::LinuxWindow` as `DeviceDesc::window`. Set `display` and either `wayland_surface`
+or `x11_window`, and keep the structure and native handles alive until device destruction.
+Update `extent` in drawable pixels on the event thread after a resize. Wayland takes the image size from this field.
+X11 uses the surface size reported by Vulkan. With VSync disabled, Wayland uses mailbox and X11 uses immediate presentation.
 
 For presentation, `acquire(commands)` returns a swapchain-owned `RenderView` and extent, or an empty frame
 while the drawable extent is zero. Later command buffers in the same submission may also access the image.

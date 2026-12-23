@@ -162,30 +162,6 @@ enum class Format : uint8
     undefined, // Must remain last; preceding values are concrete texture formats.
 };
 
-[[nodiscard]] constexpr Format srgb_view_pair(Format format) noexcept
-{
-    switch (format)
-    {
-    case Format::r8_srgb: return Format::r8_unorm;
-    case Format::r8_unorm: return Format::r8_srgb;
-    case Format::rg8_srgb: return Format::rg8_unorm;
-    case Format::rg8_unorm: return Format::rg8_srgb;
-    case Format::rgba8_srgb: return Format::rgba8_unorm;
-    case Format::rgba8_unorm: return Format::rgba8_srgb;
-    case Format::bgra8_srgb: return Format::bgra8_unorm;
-    case Format::bgra8_unorm: return Format::bgra8_srgb;
-    case Format::astc_4x4_srgb: return Format::astc_4x4_unorm;
-    case Format::astc_4x4_unorm: return Format::astc_4x4_srgb;
-    case Format::bc1_srgb: return Format::bc1_unorm;
-    case Format::bc1_unorm: return Format::bc1_srgb;
-    case Format::bc3_srgb: return Format::bc3_unorm;
-    case Format::bc3_unorm: return Format::bc3_srgb;
-    case Format::bc7_srgb: return Format::bc7_unorm;
-    case Format::bc7_unorm: return Format::bc7_srgb;
-    default: return Format::undefined;
-    }
-}
-
 struct TextureFormatInfo
 {
     uint32x2 block_extent = {};
@@ -492,19 +468,30 @@ struct DeviceCaps
     bool storage_input_output16 = false; // 16-bit shader stage inputs/outputs; enabled on Vulkan only when advertised.
     bool indirect_mesh_draw = false;
     bool storage_push_constant16 = false; // Vulkan-only capability; not needed for 16-bit members of GPU roots.
+    bool storage_root16 = false; // GPU roots can contain 16-bit floating-point and integer members.
+    bool descriptor_buffer_fallback = false; // Vulkan is using the optional descriptor-buffer fallback. Always false on Metal.
     bool dual_source_blend = false; // Enables source1 factors for a single color attachment.
 };
 
 enum class ColorSpace : uint32 { srgb, extended_srgb_linear };
 
-// Win32 and X11 windowed device lifecycle, swapchain format/extent changes, acquire, and presentation stay on the window's message-pump thread.
+#if defined(__linux__)
+// Supply a display and exactly one native window handle. Keep extent current in drawable pixels on Wayland.
+struct LinuxWindow
+{
+    void* display = nullptr; // wl_display* or Display*
+    void* wayland_surface = nullptr; // wl_surface*
+    unsigned long x11_window = 0; // Xlib Window
+    uint32x2 extent{};
+};
+#endif
+
+// Vulkan windowed device lifecycle, swapchain format/extent changes, acquire, and presentation stay on the window's event thread.
 // Metal calls may use a render thread; synchronize CAMetalLayer access with native UI/layer changes.
 // The window/layer must outlive the device. Other calls follow the object-level threading contract below.
 struct DeviceDesc
 {
-    void* window = nullptr; // HWND on Windows; CAMetalLayer* on macOS/iOS. Null creates a headless device.
-    void* display = nullptr; // X11 Display* on Linux, where window holds the X11 Window id. Unused elsewhere.
-    bool wayland = false; // On Linux, display is a wl_display* and window a wl_surface* instead. See set_window_extent.
+    void* window = nullptr; // HWND, LinuxWindow*, or CAMetalLayer*. Null creates a headless device.
     Format swapchain_format = Format::undefined;
     ColorSpace swapchain_color_space = ColorSpace::srgb;
     bool vsync = true; // Vulkan FIFO when on; off is immediate, or mailbox where the surface lacks immediate. iOS requires on.
@@ -515,6 +502,7 @@ struct DeviceDesc
     uint32 desired_compute_queue_count = 0;
     uint32 desired_copy_queue_count = 0;
     uint32 timestamp_query_count = 256; // Per command buffer; zero disables timestamps.
+    bool allow_descriptor_buffer_fallback = false; // Legacy Vulkan GPUs/drivers without native heaps. Requires fallback shaders. Ignored on Metal.
 };
 
 struct DeviceInit
@@ -751,9 +739,6 @@ void destroy_device(Device* device) noexcept;
 [[nodiscard]] const DeviceCaps& get_device_caps(const Device* device) noexcept;
 [[nodiscard]] bool supports_texture_format(const Device* device, Format format, TextureUsage usage) noexcept;
 [[nodiscard]] uint32x2 get_drawable_extent(Device* device) noexcept;
-// Sizes the swapchain in pixels where the surface leaves the size to the application, as Wayland surfaces do.
-// Call it whenever the window size changes; surfaces that report their own size ignore it.
-void set_window_extent(Device* device, uint32x2 extent) noexcept;
 // Call after wait_idle, outside an acquired frame. Unsupported pairs leave the current mode unchanged.
 // A zero-size drawable defers swapchain recreation until acquire sees a nonzero extent.
 [[nodiscard]] Error set_swapchain_format(Device* device, Format format, ColorSpace color_space) noexcept;
@@ -766,19 +751,12 @@ void set_window_extent(Device* device, uint32x2 extent) noexcept;
 void destroy_timeline_semaphore(TimelineSemaphore* semaphore) noexcept;
 [[nodiscard]] uint64 timeline_completed_value(const TimelineSemaphore* semaphore) noexcept;
 void wait_timeline(TimelinePoint point) noexcept;
-// Host-only signaling; externally order increasing values. Do not race GPU signals on the same semaphore.
-// Order weakly ordered CPU stores before signaling.
-void signal_timeline(TimelinePoint point) noexcept;
 void wait_idle(Device* device) noexcept;
 
 // Acquire outside a render pass. Later buffers in the same presentation submission may also access the returned image.
 // submit_and_present prepares the image for presentation after all submitted buffers.
 // Empty while the drawable extent is zero. A nonempty acquire must be submitted with submit_and_present on queue zero.
 [[nodiscard]] SwapchainFrame acquire(CommandBuffer* commands) noexcept;
-#if defined(__APPLE__)
-// Borrow a CAMetalDisplayLink drawable from this device's layer. Retained until submission; uses ordinary presentation, ignoring the present interval.
-[[nodiscard]] SwapchainFrame acquire_metal_drawable(CommandBuffer* commands, void* drawable) noexcept;
-#endif
 void submit_and_present(Device* device, const SubmitDesc& desc) noexcept;
 
 // Every non-null returned pointer is 16-byte aligned. The GPU base also satisfies DeviceCaps::root_alignment.

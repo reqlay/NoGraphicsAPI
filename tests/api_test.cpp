@@ -285,7 +285,6 @@ static_assert(gpu::get_texture_format_info(gpu::Format::bc6h_ufloat).block_exten
 static_assert(gpu::get_texture_format_info(gpu::Format::bc6h_sfloat).bytes_per_block == 16);
 static_assert(gpu::get_texture_format_info(gpu::Format::bc1_srgb).bytes_per_block == 8);
 static_assert(gpu::get_texture_format_info(gpu::Format::bc4_unorm).bytes_per_block == 8);
-static_assert(gpu::srgb_view_pair(gpu::Format::bc1_unorm) == gpu::Format::bc1_srgb);
 static_assert(gpu::get_texture_format_info(gpu::Format::d24_unorm_s8_uint).depth);
 static_assert(gpu::get_texture_format_info(gpu::Format::d24_unorm_s8_uint).stencil);
 static_assert(gpu::get_texture_format_info(gpu::Format::undefined).bytes_per_block == 0);
@@ -346,7 +345,8 @@ static_assert(default_caps.device_name == nullptr && default_caps.max_push_data_
               default_caps.texture_heap_alignment == 0 &&
               !default_caps.texture_compression_bc &&
               !default_caps.texture_compression_astc && !default_caps.storage_input_output16 && !default_caps.indirect_mesh_draw &&
-              !default_caps.storage_push_constant16 && !default_caps.dual_source_blend);
+              !default_caps.storage_push_constant16 && !default_caps.storage_root16 &&
+              !default_caps.dual_source_blend);
 constexpr gpu::DeviceInit default_device_init{};
 static_assert(default_device_init.device == nullptr &&
               default_device_init.error == gpu::Error::none);
@@ -376,9 +376,6 @@ constexpr gpu::TextureDesc mutable_texture{.mutable_format = true};
 static_assert(mutable_texture.mutable_format);
 static_assert(!gpu::TextureDesc{}.srgb_views);
 static_assert(gpu::TextureDesc{.srgb_views = true}.srgb_views);
-static_assert(gpu::srgb_view_pair(gpu::Format::bgra8_srgb) == gpu::Format::bgra8_unorm);
-static_assert(gpu::srgb_view_pair(gpu::Format::bc7_unorm) == gpu::Format::bc7_srgb);
-static_assert(gpu::srgb_view_pair(gpu::Format::rgba16_float) == gpu::Format::undefined);
 constexpr gpu::TextureDesc sized_texture{
     .extent = {.x = 64, .y = 32, .z = 1},
     .usage = gpu::TextureUsage::sampled | gpu::TextureUsage::transfer_destination,

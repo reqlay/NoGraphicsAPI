@@ -60,6 +60,7 @@ Metal 4 selects textures using `baseResourceID + index`.
 Roots share a constant-buffer layout on both targets:
 
 - Keep the root layout and total byte size 16-byte aligned. Each bound address must also meet the device's root alignment.
+- Use 16-bit float or integer root members only when `DeviceCaps::storage_root16` is true. Metal supports them on all target devices.
 - Align 32-bit two-component vectors to eight bytes and four-component vectors to 16 bytes.
   Scalars and pointers use their natural alignment. Add explicit padding to the shared C++/Slang declaration.
 - Use `float4`/`uint4` instead of three-component root vectors. Inline row-major matrices have four columns
@@ -78,7 +79,8 @@ GPU_ROOT(ExampleRoot, root, 16);
 ```
 
 Declare a power of two supported by the actual address. The shared ABI guarantees at least 16 bytes.
-Metal applies `__builtin_assume` to the constant pointer. Vulkan's uniform-buffer binding is unchanged.
+Metal uses an inline property returning the constant-buffer binding and applies `__builtin_assume` to its pointer.
+It does not materialize a per-invocation value copy of the root. Vulkan's uniform-buffer binding is unchanged.
 Neither backend allocates or copies root storage; all stages consume the application's GPU address directly.
 
 On macOS, `tools/check_root_layouts.py` scans `GPU_ROOT` declarations and checks every field, nested field,
@@ -118,10 +120,21 @@ Stage the resulting artifact with the application's other assets.
 When independent executables share an artifact, give it one `add_custom_target(shaders DEPENDS "${program}")`
 and make each executable depend on that target with `add_dependencies`; this prevents concurrent writes in parallel MSBuild builds.
 
-Vulkan produces one `.shader` package containing native descriptor-heap and descriptor-buffer SPIR-V.
-Both are compiled offline from the same source and validated. This still performs two internal compilations;
-it preserves native shader performance without application-side variants, GPU detection, or shader changes.
-PSO creation selects a borrowed span from the package, without allocation, compilation, or translation.
+Vulkan produces one `.shader` package containing native descriptor-heap SPIR-V by default: one compilation and validation per entry point.
+To support legacy Vulkan GPUs/drivers without native descriptor heaps, opt in at both build time and device creation:
+
+```cmake
+NoGraphicsAPI_compile_slang("${program}" shader.slang computeMain compute DESCRIPTOR_BUFFER_FALLBACK)
+```
+
+```cpp
+const gpu::DeviceInit init = gpu::create_device({.allow_descriptor_buffer_fallback = true});
+```
+
+`DESCRIPTOR_BUFFER_FALLBACK` adds a second compilation and validation from the same source, with `NOGRAPHICSAPI_DESCRIPTOR_BUFFER` defined by the tool.
+The package then contains both binding variants. Native heaps remain preferred; `get_device_caps(device).descriptor_buffer_fallback`
+reports whether the fallback was selected. PSO creation selects a borrowed span without allocation, compilation, or translation.
+Omit both opt-ins for heap-only deployment. Metal ignores these Vulkan options and still builds one metallib.
 
 Load the artifact using ordinary file or asset I/O and pass its bytes in `ShaderStage::code`:
 
@@ -130,7 +143,7 @@ gpu::PSO* pso = gpu::create_compute_pso(device, {.code = shader_bytes, .entry_po
 ```
 
 Vulkan package storage must be four-byte aligned. Raw native-heap SPIR-V remains accepted on native-heap
-devices; use the package for portable deployment. No application descriptor-set or pipeline-layout declarations
+devices; include the fallback in the package for descriptor-buffer deployment. No application descriptor-set or pipeline-layout declarations
 are needed. The descriptor-buffer backend uses private layouts without descriptor-set allocation, updates, or binds.
 
 For build systems other than CMake, the same compiler is available as a command or Python function:
@@ -141,8 +154,9 @@ python NoGraphicsAPI/tools/compile_shader.py shader.slang -o shader.comp.shader 
   -INoGraphicsAPI/include -INoGraphicsAPI/utility/include
 ```
 
+Add `--descriptor-buffer-fallback` to include the fallback, or pass `descriptor_buffer_fallback=True` to the Python `compile_shader` function.
 Use `--slang`, `--spirv-val`, `--debug-level`, and `--depfile` as needed. Optional `--opt-config` and
-`--spirv-opt` apply additional SPIRV-Tools passes to both variants. Failed compilation or validation preserves
+`--spirv-opt` apply additional SPIRV-Tools passes to each enabled variant. Failed compilation or validation preserves
 the previous package. The installed script is beside `NoGraphicsAPIConfig.cmake`; installed headers share one
 include directory. Vulkan requires Python 3.9+, Slang 2026.14.1+, and SPIRV-Tools 2026.3+ at shader build time.
 Linking the library or loading precompiled packages needs none of these compiler tools.
