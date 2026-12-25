@@ -362,6 +362,16 @@ add_test(NAME test_shader_abi COMMAND test_shader_abi)
 set_tests_properties(test_shader_abi PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error;NoGraphicsAPI validation:")
 
 if(NOT APPLE)
+    set(ray_query_code ${CMAKE_CURRENT_BINARY_DIR}/shaders/ray_query.comp.${NOGRAPHICSAPI_SHADER_EXTENSION})
+    NoGraphicsAPI_compile_slang(${ray_query_code} ${CMAKE_CURRENT_SOURCE_DIR}/ray_query.slang computeMain compute DESCRIPTOR_BUFFER_FALLBACK
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ray_query_shared.h)
+    add_executable(test_ray_query ray_query_test.cpp ${ray_query_code})
+    NoGraphicsAPI_disable_exceptions(test_ray_query)
+    target_link_libraries(test_ray_query PRIVATE NoGraphicsAPI::NoGraphicsAPI NoGraphicsAPIUtility::types)
+    target_compile_definitions(test_ray_query PRIVATE NOGRAPHICSAPI_RAY_QUERY_PATH="${ray_query_code}")
+    add_test(NAME test_ray_query COMMAND test_ray_query)
+    set_tests_properties(test_ray_query PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error;NoGraphicsAPI validation:")
+
     # Compile Vulkan buffer commands separately so production selection prefers native address commands.
     add_library(NoGraphicsAPI_buffer_commands STATIC ${PROJECT_SOURCE_DIR}/${NoGraphicsAPI_backend_source})
     target_compile_features(NoGraphicsAPI_buffer_commands PUBLIC cxx_std_20)
@@ -374,7 +384,7 @@ if(NOT APPLE)
         NOGRAPHICSAPI_TEST_BUFFER_COMMANDS $<TARGET_PROPERTY:NoGraphicsAPI,COMPILE_DEFINITIONS>)
 
     set(buffer_command_tests test_barrier_batch test_command_addresses test_texture_copy test_texture_alias test_root_data test_task_shader test_render_continuation
-        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi)
+        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi test_ray_query)
     foreach(original IN LISTS buffer_command_tests)
         get_target_property(test_sources ${original} SOURCES)
         list(FILTER test_sources INCLUDE REGEX "\\.(cpp|mm)$")
@@ -409,7 +419,7 @@ if(NOT APPLE)
         NOGRAPHICSAPI_TEST_BUFFER_COMMANDS NOGRAPHICSAPI_TEST_DESCRIPTOR_BUFFER NOGRAPHICSAPI_TEST_LEGACY_PRESENTATION $<TARGET_PROPERTY:NoGraphicsAPI,COMPILE_DEFINITIONS>)
 
     set(descriptor_buffer_tests test_barrier_batch test_command_addresses test_texture_copy test_texture_alias test_root_data test_task_shader test_render_continuation
-        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi)
+        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi test_ray_query)
     list(APPEND descriptor_buffer_tests test_texture_views test_root_storage16)
     if(WIN32)
         list(APPEND descriptor_buffer_tests test_presentation)

@@ -123,6 +123,15 @@ lifetime remain the caller's contract.
 Conventional vertex-input bindings are absent. Vertex shaders normally load through a typed pointer
 in root data; indexed draws bind only the index address range required by Vulkan.
 
+## Ray queries
+
+`DeviceDesc::ray_query` asks for `VK_KHR_acceleration_structure` and `VK_KHR_ray_query`, and `DeviceCaps::ray_query` reports whether the
+device has them. Every GPU heap then also carries acceleration-structure and storage-buffer usage. Devices without the request are unchanged.
+
+Acceleration structures live in application-owned `gpu_only` heap ranges, sized by `get_acceleration_structure_sizes()`. A top level's 64-bit
+address travels in root data like any GPU pointer, and `RaytracingAccelerationStructure(address)` traces it in any shader stage.
+The application records builds and updates with its own scratch and barriers. Ray-tracing pipelines, compaction, and boxes are not exposed.
+
 ## Application-owned descriptor heaps
 
 Texture and sampler descriptors live in opaque `TextureDescriptorHeap` and `SamplerDescriptorHeap`

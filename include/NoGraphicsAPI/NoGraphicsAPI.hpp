@@ -29,6 +29,7 @@ struct GpuHeapOwner;
 struct TextureHeapOwner;
 struct TextureDescriptorHeap;
 struct SamplerDescriptorHeap;
+struct AccelerationStructure;
 
 enum class Error : uint8
 {
@@ -416,6 +417,7 @@ enum class Stage : uint64
     host = 1ull << 10u,
     all_commands = 1ull << 11u, // All GPU command stages; excludes host.
     dispatch_indirect = 1ull << 12u, // Dispatch arguments only; indirect also includes draw arguments.
+    acceleration_structure_build = 1ull << 13u, // Requires DeviceCaps::ray_query.
 };
 
 constexpr Stage operator|(Stage lhs, Stage rhs) noexcept
@@ -439,6 +441,9 @@ enum class Access : uint64
     host_read = 1ull << 10u,
     descriptor_read = 1ull << 11u,
     host_write = 1ull << 12u, // Only for host writes after submit. Submission already supplies the host-to-device dependency for earlier writes.
+    acceleration_structure_input_read = 1ull << 13u, // Vertices, indices and instances that a build reads.
+    acceleration_structure_read = 1ull << 14u, // Ray queries, a top-level build reading its bottom levels, and an update's source.
+    acceleration_structure_write = 1ull << 15u, // A build's destination and scratch.
 };
 
 constexpr Access operator|(Access lhs, Access rhs) noexcept
@@ -471,6 +476,7 @@ struct DeviceCaps
     bool storage_root16 = false; // GPU roots can contain 16-bit floating-point and integer members.
     bool descriptor_buffer_fallback = false; // Vulkan is using the optional descriptor-buffer fallback. Always false on Metal.
     bool dual_source_blend = false; // Enables source1 factors for a single color attachment.
+    bool ray_query = false; // Acceleration structures and ray queries in shaders; only when DeviceDesc::ray_query asks for them. Always false on Metal.
 };
 
 enum class ColorSpace : uint32 { srgb, extended_srgb_linear };
@@ -503,6 +509,7 @@ struct DeviceDesc
     uint32 desired_copy_queue_count = 0;
     uint32 timestamp_query_count = 256; // Per command buffer; zero disables timestamps.
     bool allow_descriptor_buffer_fallback = false; // Legacy Vulkan GPUs/drivers without native heaps. Requires fallback shaders. Ignored on Metal.
+    bool ray_query = false; // Enables DeviceCaps::ray_query where the device supports it, and lets every GPU heap hold build data. Ignored on Metal.
 };
 
 struct DeviceInit
@@ -724,6 +731,56 @@ constexpr RenderingFlags operator|(RenderingFlags lhs, RenderingFlags rhs) noexc
     return static_cast<RenderingFlags>(static_cast<uint32>(lhs) | static_cast<uint32>(rhs));
 }
 
+enum class AccelerationStructureType : uint8
+{
+    bottom_level, // Triangles.
+    top_level, // Instances of bottom levels.
+};
+
+// float3 positions, optionally indexed. A hit reports the entry's position in AccelerationStructureDesc::triangles as its geometry index.
+struct AccelerationStructureTriangles
+{
+    const void* vertices_gpu = nullptr;
+    uint32 vertex_stride = 12;
+    uint32 vertex_count = 0;
+    const void* indices_gpu = nullptr; // Null for non-indexed triangles.
+    IndexType index_type = IndexType::uint32;
+    uint32 triangle_count = 0;
+    bool opaque = true; // Off reports each hit to the shader as a candidate, for example to test a cutout texture.
+};
+
+// Lets rays that cull back faces still hit both sides of an instance.
+constexpr uint32 acceleration_structure_instance_two_sided = 1u << 24u;
+
+// GPU record of a top-level instance. The bottom level's address comes from get_acceleration_structure_address().
+struct AccelerationStructureInstance
+{
+    float transform[3][4] = {{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}}; // Object to world, row major.
+    uint32 custom_index_and_mask = 0xff000000u; // Low 24 bits: index reported by hits. High 8 bits: tested against the query's mask.
+    uint32 flags = 0; // Zero or acceleration_structure_instance_two_sided.
+    uint64 bottom_level = 0; // Zero leaves the instance out.
+};
+static_assert(sizeof(AccelerationStructureInstance) == 64);
+
+constexpr uint32 max_acceleration_structure_geometries = 64;
+
+struct AccelerationStructureDesc
+{
+    AccelerationStructureType type = AccelerationStructureType::bottom_level;
+    Span<const AccelerationStructureTriangles> triangles = {}; // Bottom level; at most max_acceleration_structure_geometries.
+    const void* instances_gpu = nullptr; // Top level: AccelerationStructureInstance records at a 16-byte aligned address.
+    uint32 instance_count = 0;
+    bool allow_update = false;
+    bool prefer_fast_build = false; // Off prefers fast tracing.
+};
+
+struct AccelerationStructureSizes
+{
+    SizeAlign storage = {};
+    SizeAlign build_scratch = {};
+    SizeAlign update_scratch = {};
+};
+
 // Rendering and raster PSOs accept at most eight color attachments. A render pass needs at least one attachment to infer its area.
 // All resource destruction is immediate. Destroy resources only when no recorded or executing GPU frame uses them.
 // The optional NoGraphicsAPIUtility DeleteQueue can defer destruction until a submitted frame completes.
@@ -806,6 +863,14 @@ void copy_sampler_descriptors(const SamplerDescriptorHeap* source, uint32 source
 [[nodiscard]] PSO* create_compute_pso(Device* device, const ShaderStage& compute) noexcept;
 void destroy_pso(PSO* pso) noexcept;
 
+// Requires DeviceCaps::ray_query. Sizes cover builds with up to these counts; the GPU addresses only tell indexed from non-indexed triangles.
+[[nodiscard]] AccelerationStructureSizes get_acceleration_structure_sizes(Device* device, const AccelerationStructureDesc& desc) noexcept;
+// Storage belongs to the application, comes from a gpu_only heap and must outlive the structure. Creation records no GPU commands.
+[[nodiscard]] AccelerationStructure* create_acceleration_structure(Device* device, AccelerationStructureType type, GpuRange storage) noexcept;
+void destroy_acceleration_structure(AccelerationStructure* structure) noexcept;
+// Pass a top level's address through root data and trace with Slang's RaytracingAccelerationStructure(address).
+[[nodiscard]] uint64 get_acceleration_structure_address(const AccelerationStructure* structure) noexcept;
+
 // Pools retain command storage until destruction. Reset only after every submitted buffer from this pool completes; unsubmitted buffers are discarded.
 // Reset invalidates all previously returned CommandBuffer handles. Use one pool per worker and in-flight frame for independent recording/reuse.
 // Buffers from a pool must be submitted to the selected queue's family.
@@ -876,5 +941,10 @@ void dispatch_indirect(CommandBuffer* commands, const void* root, GpuRange argum
 void draw_meshlets(CommandBuffer* commands, const void* root, uint32x3 group_count) noexcept;
 // Requires DeviceCaps::indirect_mesh_draw. Direct task/mesh draws remain available on every supported device.
 void draw_meshlets_indirect(CommandBuffer* commands, const void* root, GpuRange arguments, uint32 draw_count = 1, uint32 stride = 0) noexcept;
+
+// Record outside render passes. Builds need barriers between each other when one reads the other's result or reuses its scratch.
+// update_source, which can be the destination, must be built with allow_update and the same counts; the update takes update_scratch.
+void build_acceleration_structure(CommandBuffer* commands, const AccelerationStructureDesc& desc, AccelerationStructure* destination, GpuRange scratch,
+                                  const AccelerationStructure* update_source = nullptr) noexcept;
 
 } // namespace gpu

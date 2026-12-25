@@ -2033,4 +2033,30 @@ void draw_meshlets_indirect(CommandBuffer* commands, const void* root, GpuRange 
     }
 }
 
+// DeviceCaps::ray_query is always false on Metal.
+AccelerationStructureSizes get_acceleration_structure_sizes(Device*, const AccelerationStructureDesc&) noexcept
+{
+    assert(false && "Metal has no ray queries yet");
+    return {};
+}
+
+AccelerationStructure* create_acceleration_structure(Device*, AccelerationStructureType, GpuRange) noexcept
+{
+    assert(false && "Metal has no ray queries yet");
+    return nullptr;
+}
+
+void destroy_acceleration_structure(AccelerationStructure*) noexcept {}
+
+uint64 get_acceleration_structure_address(const AccelerationStructure*) noexcept
+{
+    assert(false && "Metal has no ray queries yet");
+    return 0;
+}
+
+void build_acceleration_structure(CommandBuffer*, const AccelerationStructureDesc&, AccelerationStructure*, GpuRange, const AccelerationStructure*) noexcept
+{
+    assert(false && "Metal has no ray queries yet");
+}
+
 } // namespace gpu
